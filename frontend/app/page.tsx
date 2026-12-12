@@ -2,8 +2,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { supabase } from "@/lib/supabase";
 
-const API_URL = "http://127.0.0.1:8000";
 const LOW_STOCK_LIMIT = 5;
 
 interface Product {
@@ -31,50 +32,6 @@ type ProductField =
   | "selling_price";
 
 type SortField = ProductField | "id";
-type VoiceLanguage = "hi-IN" | "en-IN";
-
-interface SpeechRecognitionAlternative {
-  transcript: string;
-}
-
-interface SpeechRecognitionResult {
-  0: SpeechRecognitionAlternative;
-  isFinal: boolean;
-}
-
-interface SpeechRecognitionResultList {
-  0: SpeechRecognitionResult;
-}
-
-interface SpeechRecognitionEvent extends Event {
-  results: SpeechRecognitionResultList;
-}
-
-interface SpeechRecognitionErrorEvent extends Event {
-  error: string;
-}
-
-interface SpeechRecognitionInstance {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechRecognitionEvent) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-interface SpeechRecognitionConstructor {
-  new (): SpeechRecognitionInstance;
-}
-
-declare global {
-  interface Window {
-    SpeechRecognition?: SpeechRecognitionConstructor;
-    webkitSpeechRecognition?: SpeechRecognitionConstructor;
-  }
-}
 
 const emptyForm: ProductForm = {
   name: "",
@@ -87,7 +44,20 @@ const emptyForm: ProductForm = {
 const currency = (amount: number) =>
   `₹${Number(amount || 0).toLocaleString("en-IN")}`;
 
+function normalizeProduct(data: any): Product {
+  return {
+    id: Number(data.id),
+    name: data.name,
+    category: data.category || "General",
+    stock: Number(data.stock),
+    purchase_price: Number(data.purchase_price),
+    selling_price: Number(data.selling_price),
+  };
+}
+
 export default function Home() {
+  const router = useRouter();
+
   const [products, setProducts] = useState<Product[]>([]);
   const [newProduct, setNewProduct] = useState<ProductForm>({ ...emptyForm });
   const [editForm, setEditForm] = useState<ProductForm>({ ...emptyForm });
@@ -102,38 +72,78 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
-
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
 
-  const [voiceLanguage, setVoiceLanguage] =
-    useState<VoiceLanguage>("hi-IN");
+  // AUTHENTICATION CHECK
+  useEffect(() => {
+    let mounted = true;
 
+    async function checkAuth() {
+      const { data, error } = await supabase.auth.getSession();
+
+      if (!mounted) return;
+
+      if (error || !data.session) {
+        router.replace("/login");
+      } else {
+        setAuthChecking(false);
+      }
+    }
+
+    void checkAuth();
+
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (!session) router.replace("/login");
+      }
+    );
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, [router]);
+
+  // LOAD PRODUCTS FROM SUPABASE
   const loadProducts = useCallback(async () => {
     setFetching(true);
     setError("");
 
     try {
-      const response = await fetch(`${API_URL}/products`);
+      const { data, error } = await supabase
+        .from("products")
+        .select("*")
+        .order("id", { ascending: true });
 
-      if (!response.ok) {
-        throw new Error(`Server returned ${response.status}`);
-      }
+      if (error) throw error;
 
-      const data: Product[] = await response.json();
-      setProducts(data);
+      setProducts((data || []).map(normalizeProduct));
     } catch (err) {
       console.error(err);
-      setError("Backend se connection nahi ho pa raha. Check FastAPI server.");
+      setError("Products load nahi ho paaye. Supabase connection check karo.");
     } finally {
       setFetching(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadProducts();
-  }, [loadProducts]);
+    if (!authChecking) void loadProducts();
+  }, [authChecking, loadProducts]);
+
+  // LOGOUT
+  async function logout() {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    router.replace("/login");
+  }
 
   // ADD PRODUCT
   async function addProduct() {
@@ -143,40 +153,42 @@ export default function Home() {
     }
 
     if (
+      !Number.isFinite(newProduct.stock) ||
+      !Number.isFinite(newProduct.purchase_price) ||
+      !Number.isFinite(newProduct.selling_price) ||
       newProduct.stock < 0 ||
       newProduct.purchase_price < 0 ||
       newProduct.selling_price < 0
     ) {
-      alert("Values cannot be negative.");
+      alert("Please enter valid non-negative numbers.");
       return;
     }
 
     setLoading(true);
     setNotice("");
+    setError("");
 
     try {
-      const response = await fetch(`${API_URL}/products`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...newProduct,
-          name: newProduct.name.trim(),
-          category: newProduct.category.trim() || "General",
-        }),
-      });
+      const payload = {
+        ...newProduct,
+        name: newProduct.name.trim(),
+        category: newProduct.category.trim() || "General",
+      };
 
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
+      const { data, error } = await supabase
+        .from("products")
+        .insert([payload])
+        .select()
+        .single();
 
-      const savedProduct: Product = await response.json();
+      if (error) throw error;
 
-      setProducts((previous) => [...previous, savedProduct]);
+      setProducts((previous) => [...previous, normalizeProduct(data)]);
       setNewProduct({ ...emptyForm });
-      setNotice("Product added successfully.");
-    } catch (err) {
+      setNotice("Product added successfully!");
+    } catch (err: any) {
       console.error(err);
-      alert("Unable to add product. Check the backend.");
+      setError(err.message || "Unable to add product.");
     } finally {
       setLoading(false);
     }
@@ -185,7 +197,6 @@ export default function Home() {
   // START FULL EDIT
   function startEditing(product: Product) {
     setEditingId(product.id);
-
     setEditForm({
       name: product.name,
       category: product.category || "General",
@@ -203,11 +214,14 @@ export default function Home() {
     }
 
     if (
+      !Number.isFinite(editForm.stock) ||
+      !Number.isFinite(editForm.purchase_price) ||
+      !Number.isFinite(editForm.selling_price) ||
       editForm.stock < 0 ||
       editForm.purchase_price < 0 ||
       editForm.selling_price < 0
     ) {
-      alert("Values cannot be negative.");
+      alert("Please enter valid non-negative numbers.");
       return;
     }
 
@@ -216,34 +230,35 @@ export default function Home() {
     setSavingEdit(true);
 
     try {
-      const response = await fetch(`${API_URL}/products/${editingId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...editForm,
-          name: editForm.name.trim(),
-          category: editForm.category.trim() || "General",
-        }),
-      });
+      const payload = {
+        ...editForm,
+        name: editForm.name.trim(),
+        category: editForm.category.trim() || "General",
+      };
 
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
+      const { data, error } = await supabase
+        .from("products")
+        .update(payload)
+        .eq("id", editingId)
+        .select()
+        .single();
 
-      const updatedProduct: Product = await response.json();
+      if (error) throw error;
+
+      const updated = normalizeProduct(data);
 
       setProducts((previous) =>
         previous.map((product) =>
-          product.id === editingId ? updatedProduct : product
+          product.id === editingId ? updated : product
         )
       );
 
       setEditingId(null);
       setEditForm({ ...emptyForm });
-      setNotice("Product updated successfully.");
-    } catch (err) {
+      setNotice("Product updated successfully!");
+    } catch (err: any) {
       console.error(err);
-      alert("Unable to update product. Check the backend.");
+      setError(err.message || "Unable to update product.");
     } finally {
       setSavingEdit(false);
     }
@@ -263,13 +278,12 @@ export default function Home() {
     if (!confirmed) return;
 
     try {
-      const response = await fetch(`${API_URL}/products/${productId}`, {
-        method: "DELETE",
-      });
+      const { error } = await supabase
+        .from("products")
+        .delete()
+        .eq("id", productId);
 
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
+      if (error) throw error;
 
       setProducts((previous) =>
         previous.filter((product) => product.id !== productId)
@@ -277,10 +291,10 @@ export default function Home() {
 
       if (editingId === productId) cancelEdit();
 
-      setNotice("Product deleted successfully.");
-    } catch (err) {
+      setNotice("Product deleted successfully!");
+    } catch (err: any) {
       console.error(err);
-      alert("Unable to delete product.");
+      setError(err.message || "Unable to delete product.");
     }
   }
 
@@ -290,42 +304,34 @@ export default function Home() {
     field: ProductField,
     rawValue: string
   ) {
-    const value =
+    const numericField =
       field === "stock" ||
       field === "purchase_price" ||
-      field === "selling_price"
-        ? Number(rawValue)
-        : rawValue.trim();
+      field === "selling_price";
+
+    const value = numericField ? Number(rawValue) : rawValue.trim();
 
     if (field === "name" && !String(value).trim()) {
       throw new Error("Product name cannot be empty.");
     }
 
     if (
-      (field === "stock" ||
-        field === "purchase_price" ||
-        field === "selling_price") &&
+      numericField &&
       (!Number.isFinite(Number(value)) || Number(value) < 0)
     ) {
       throw new Error("Please enter a valid non-negative number.");
     }
 
-    const updatedProduct = {
-      ...product,
-      [field]: value,
-    };
+    const { data, error } = await supabase
+      .from("products")
+      .update({ [field]: value })
+      .eq("id", product.id)
+      .select()
+      .single();
 
-    const response = await fetch(`${API_URL}/products/${product.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(updatedProduct),
-    });
+    if (error) throw error;
 
-    if (!response.ok) {
-      throw new Error(await response.text());
-    }
-
-    const savedProduct: Product = await response.json();
+    const savedProduct = normalizeProduct(data);
 
     setProducts((previous) =>
       previous.map((item) =>
@@ -333,7 +339,7 @@ export default function Home() {
       )
     );
 
-    setNotice("Cell saved.");
+    setNotice("Cell saved successfully.");
   }
 
   // FILTER AND SORT
@@ -360,8 +366,10 @@ export default function Home() {
 
       const matchesStock =
         stockFilter === "All" ||
-        (stockFilter === "Low Stock" && product.stock <= LOW_STOCK_LIMIT) ||
-        (stockFilter === "In Stock" && product.stock > LOW_STOCK_LIMIT);
+        (stockFilter === "Low Stock" &&
+          product.stock <= LOW_STOCK_LIMIT) ||
+        (stockFilter === "In Stock" &&
+          product.stock > LOW_STOCK_LIMIT);
 
       return matchesSearch && matchesCategory && matchesStock;
     });
@@ -370,13 +378,10 @@ export default function Home() {
       const first = a[sortField];
       const second = b[sortField];
 
-      let comparison: number;
-
-      if (typeof first === "string" && typeof second === "string") {
-        comparison = first.localeCompare(second);
-      } else {
-        comparison = Number(first) - Number(second);
-      }
+      const comparison =
+        typeof first === "string" && typeof second === "string"
+          ? first.localeCompare(second)
+          : Number(first) - Number(second);
 
       return sortDirection === "asc" ? comparison : -comparison;
     });
@@ -470,6 +475,14 @@ export default function Home() {
     URL.revokeObjectURL(url);
   }
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100">
+        <p className="text-slate-600">Checking login...</p>
+      </div>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900">
       <div className="flex min-h-screen">
@@ -496,7 +509,7 @@ export default function Home() {
             <p className="rounded-lg px-4 py-3">Reports — Coming next</p>
           </div>
 
-          <p className="mt-16 text-xs text-slate-500">Version 1.3</p>
+          <p className="mt-16 text-xs text-slate-500">Version 2.0</p>
         </aside>
 
         {/* MAIN */}
@@ -512,36 +525,23 @@ export default function Home() {
               </p>
             </div>
 
-            <button
-              onClick={() => void loadProducts()}
-              disabled={fetching}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
-            >
-              {fetching ? "Refreshing..." : "↻ Refresh"}
-            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={() => void loadProducts()}
+                disabled={fetching}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
+              >
+                {fetching ? "Refreshing..." : "↻ Refresh"}
+              </button>
+
+              <button
+                onClick={() => void logout()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+              >
+                Logout
+              </button>
+            </div>
           </header>
-
-          {/* VOICE LANGUAGE SELECTOR */}
-          <div className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <span className="text-sm font-semibold text-slate-700">
-              🎤 Voice Input Language
-            </span>
-
-            <select
-              value={voiceLanguage}
-              onChange={(event) =>
-                setVoiceLanguage(event.target.value as VoiceLanguage)
-              }
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-amber-500"
-            >
-              <option value="hi-IN">Hindi</option>
-              <option value="en-IN">English</option>
-            </select>
-
-            <span className="text-xs text-slate-500">
-              Select language before using the microphone.
-            </span>
-          </div>
 
           {/* ERROR */}
           {error && (
@@ -556,6 +556,7 @@ export default function Home() {
             </div>
           )}
 
+          {/* NOTICE */}
           {notice && (
             <div className="mb-5 flex items-center justify-between rounded-lg bg-green-100 px-4 py-3 text-sm text-green-800">
               {notice}
@@ -580,7 +581,6 @@ export default function Home() {
               <FormInput
                 label="Product Name"
                 value={newProduct.name}
-                voiceLanguage={voiceLanguage}
                 onChange={(value) =>
                   setNewProduct({ ...newProduct, name: value })
                 }
@@ -589,7 +589,6 @@ export default function Home() {
               <FormInput
                 label="Category"
                 value={newProduct.category}
-                voiceLanguage={voiceLanguage}
                 onChange={(value) =>
                   setNewProduct({ ...newProduct, category: value })
                 }
@@ -599,7 +598,6 @@ export default function Home() {
                 label="Initial Stock"
                 type="number"
                 value={newProduct.stock}
-                voiceLanguage={voiceLanguage}
                 onChange={(value) =>
                   setNewProduct({ ...newProduct, stock: Number(value) })
                 }
@@ -609,7 +607,6 @@ export default function Home() {
                 label="Purchase Price (₹)"
                 type="number"
                 value={newProduct.purchase_price}
-                voiceLanguage={voiceLanguage}
                 onChange={(value) =>
                   setNewProduct({
                     ...newProduct,
@@ -622,7 +619,6 @@ export default function Home() {
                 label="Selling Price (₹)"
                 type="number"
                 value={newProduct.selling_price}
-                voiceLanguage={voiceLanguage}
                 onChange={(value) =>
                   setNewProduct({
                     ...newProduct,
@@ -683,7 +679,7 @@ export default function Home() {
               <div>
                 <h3 className="text-xl font-bold">Inventory Management</h3>
                 <p className="mt-1 text-sm text-slate-500">
-                  Double-click a cell to edit. Use its microphone for voice input.
+                  Double-click a cell to edit. Enter/F2 to start editing.
                 </p>
               </div>
 
@@ -781,10 +777,7 @@ export default function Home() {
                             rowIndex={rowIndex}
                             colIndex={0}
                             rowCount={filteredProducts.length}
-                            voiceLanguage={voiceLanguage}
-                            onSave={(value) =>
-                              updateProductField(product, "name", value)
-                            }
+                            onSave={(value) => updateProductField(product, "name", value)}
                           />
                         </td>
 
@@ -794,10 +787,7 @@ export default function Home() {
                             rowIndex={rowIndex}
                             colIndex={1}
                             rowCount={filteredProducts.length}
-                            voiceLanguage={voiceLanguage}
-                            onSave={(value) =>
-                              updateProductField(product, "category", value)
-                            }
+                            onSave={(value) => updateProductField(product, "category", value)}
                           />
                         </td>
 
@@ -808,10 +798,7 @@ export default function Home() {
                             rowIndex={rowIndex}
                             colIndex={2}
                             rowCount={filteredProducts.length}
-                            voiceLanguage={voiceLanguage}
-                            onSave={(value) =>
-                              updateProductField(product, "stock", value)
-                            }
+                            onSave={(value) => updateProductField(product, "stock", value)}
                           />
                         </td>
 
@@ -823,10 +810,7 @@ export default function Home() {
                             rowIndex={rowIndex}
                             colIndex={3}
                             rowCount={filteredProducts.length}
-                            voiceLanguage={voiceLanguage}
-                            onSave={(value) =>
-                              updateProductField(product, "purchase_price", value)
-                            }
+                            onSave={(value) => updateProductField(product, "purchase_price", value)}
                           />
                         </td>
 
@@ -838,10 +822,7 @@ export default function Home() {
                             rowIndex={rowIndex}
                             colIndex={4}
                             rowCount={filteredProducts.length}
-                            voiceLanguage={voiceLanguage}
-                            onSave={(value) =>
-                              updateProductField(product, "selling_price", value)
-                            }
+                            onSave={(value) => updateProductField(product, "selling_price", value)}
                           />
                         </td>
 
@@ -857,9 +838,7 @@ export default function Home() {
                                 : "bg-green-100 text-green-700"
                             }`}
                           >
-                            {product.stock <= LOW_STOCK_LIMIT
-                              ? "Low Stock"
-                              : "In Stock"}
+                            {product.stock <= LOW_STOCK_LIMIT ? "Low Stock" : "In Stock"}
                           </span>
                         </td>
 
@@ -893,62 +872,41 @@ export default function Home() {
             <div className="mt-8 rounded-xl border border-blue-200 bg-white p-6 shadow-sm">
               <h3 className="text-xl font-bold">Edit Product</h3>
               <p className="mt-1 text-sm text-slate-500">
-                Update product details using keyboard or voice.
+                Update product details. You can also use voice input.
               </p>
 
               <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormInput
                   label="Product Name"
                   value={editForm.name}
-                  voiceLanguage={voiceLanguage}
-                  onChange={(value) =>
-                    setEditForm({ ...editForm, name: value })
-                  }
+                  onChange={(value) => setEditForm({ ...editForm, name: value })}
                 />
 
                 <FormInput
                   label="Category"
                   value={editForm.category}
-                  voiceLanguage={voiceLanguage}
-                  onChange={(value) =>
-                    setEditForm({ ...editForm, category: value })
-                  }
+                  onChange={(value) => setEditForm({ ...editForm, category: value })}
                 />
 
                 <FormInput
                   label="Stock Quantity"
                   type="number"
                   value={editForm.stock}
-                  voiceLanguage={voiceLanguage}
-                  onChange={(value) =>
-                    setEditForm({ ...editForm, stock: Number(value) })
-                  }
+                  onChange={(value) => setEditForm({ ...editForm, stock: Number(value) })}
                 />
 
                 <FormInput
                   label="Purchase Price (₹)"
                   type="number"
                   value={editForm.purchase_price}
-                  voiceLanguage={voiceLanguage}
-                  onChange={(value) =>
-                    setEditForm({
-                      ...editForm,
-                      purchase_price: Number(value),
-                    })
-                  }
+                  onChange={(value) => setEditForm({ ...editForm, purchase_price: Number(value) })}
                 />
 
                 <FormInput
                   label="Selling Price (₹)"
                   type="number"
                   value={editForm.selling_price}
-                  voiceLanguage={voiceLanguage}
-                  onChange={(value) =>
-                    setEditForm({
-                      ...editForm,
-                      selling_price: Number(value),
-                    })
-                  }
+                  onChange={(value) => setEditForm({ ...editForm, selling_price: Number(value) })}
                 />
               </div>
 
@@ -981,111 +939,7 @@ export default function Home() {
   );
 }
 
-// VOICE INPUT BUTTON
-function VoiceButton({
-  language,
-  onTranscript,
-}: {
-  language: VoiceLanguage;
-  onTranscript: (transcript: string) => void;
-}) {
-  const [listening, setListening] = useState(false);
-  const [message, setMessage] = useState("");
-
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-
-  function startListening() {
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setMessage("Voice input is not supported. Please use Chrome or Edge.");
-      return;
-    }
-
-    if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
-      return;
-    }
-
-    setMessage("");
-
-    const recognition = new SpeechRecognition();
-    recognition.lang = language;
-    recognition.interimResults = false;
-    recognition.continuous = false;
-
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript.trim();
-
-      if (transcript) {
-        onTranscript(transcript);
-        setMessage("Voice captured. Please review the value.");
-      }
-    };
-
-    recognition.onerror = (event) => {
-      setListening(false);
-
-      if (event.error === "not-allowed") {
-        setMessage("Microphone permission denied. Allow microphone access.");
-      } else if (event.error === "no-speech") {
-        setMessage("No speech detected. Please try again.");
-      } else {
-        setMessage(`Voice error: ${event.error}`);
-      }
-    };
-
-    recognition.onend = () => {
-      setListening(false);
-    };
-
-    recognitionRef.current = recognition;
-
-    try {
-      recognition.start();
-      setListening(true);
-      setMessage("Listening... Speak now.");
-    } catch (error) {
-      console.error(error);
-      setListening(false);
-      setMessage("Could not start microphone. Please try again.");
-    }
-  }
-
-  useEffect(() => {
-    return () => {
-      recognitionRef.current?.stop();
-    };
-  }, []);
-
-  return (
-    <div className="flex flex-col items-start gap-1">
-      <button
-        type="button"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={startListening}
-        title="Speak to enter value"
-        className={`shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition ${
-          listening
-            ? "bg-red-100 text-red-700"
-            : "bg-amber-100 text-amber-800 hover:bg-amber-200"
-        }`}
-      >
-        {listening ? "⏹ Stop" : "🎤 Speak"}
-      </button>
-
-      {message && (
-        <span className="max-w-48 text-xs text-slate-500">
-          {message}
-        </span>
-      )}
-    </div>
-  );
-}
-
-// DASHBOARD CARD
+// REUSABLE DASHBOARD CARD
 function StatCard({
   title,
   value,
@@ -1104,19 +958,123 @@ function StatCard({
   );
 }
 
+// VOICE INPUT COMPONENT
+function VoiceInput({
+  onResult,
+  numeric = false,
+}: {
+  onResult: (value: string) => void;
+  numeric?: boolean;
+}) {
+  const [listening, setListening] = useState(false);
+  const [language, setLanguage] = useState("hi-IN");
+  const recognitionRef = useRef<any>(null);
+
+  function startListening() {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      alert("Voice input is not supported. Please use Google Chrome or Microsoft Edge.");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = language;
+    recognition.continuous = false;
+    recognition.interimResults = false;
+
+    recognition.onstart = () => setListening(true);
+    recognition.onend = () => setListening(false);
+
+    recognition.onerror = (event: any) => {
+      setListening(false);
+      console.error("Voice recognition error:", event.error);
+    };
+
+    recognition.onresult = (event: any) => {
+      let transcript = event.results[0][0].transcript.trim();
+
+      if (numeric) {
+        // Convert common spoken English number words into digits.
+        const words: Record<string, string> = {
+          zero: "0",
+          one: "1",
+          two: "2",
+          three: "3",
+          four: "4",
+          five: "5",
+          six: "6",
+          seven: "7",
+          eight: "8",
+          nine: "9",
+          ten: "10",
+          twenty: "20",
+          thirty: "30",
+          forty: "40",
+          fifty: "50",
+          hundred: "100",
+          thousand: "1000",
+        };
+
+        const lower = transcript.toLowerCase();
+        if (words[lower]) transcript = words[lower];
+      }
+
+      onResult(transcript);
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+  }
+
+  function stopListening() {
+    recognitionRef.current?.stop();
+    setListening(false);
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={listening ? stopListening : startListening}
+        className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+          listening
+            ? "bg-red-100 text-red-700"
+            : "bg-slate-100 text-slate-700 hover:bg-amber-100"
+        }`}
+      >
+        {listening ? "■ Stop Listening" : "🎙 Speak"}
+      </button>
+
+      <select
+        value={language}
+        onChange={(event) => setLanguage(event.target.value)}
+        className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs"
+      >
+        <option value="hi-IN">Hindi</option>
+        <option value="en-IN">English</option>
+      </select>
+
+      {listening && (
+        <span className="text-xs text-red-600">Listening...</span>
+      )}
+    </div>
+  );
+}
+
 // REUSABLE FORM INPUT WITH VOICE
 function FormInput({
   label,
   value,
   onChange,
   type = "text",
-  voiceLanguage,
 }: {
   label: string;
   value: string | number;
   onChange: (value: string) => void;
   type?: string;
-  voiceLanguage: VoiceLanguage;
 }) {
   return (
     <div>
@@ -1124,21 +1082,19 @@ function FormInput({
         {label}
       </label>
 
-      <div className="flex items-start gap-2">
-        <input
-          type={type}
-          min={type === "number" ? 0 : undefined}
-          step={type === "number" ? "any" : undefined}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-        />
+      <input
+        type={type}
+        min={type === "number" ? 0 : undefined}
+        step={type === "number" ? "any" : undefined}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+      />
 
-        <VoiceButton
-          language={voiceLanguage}
-          onTranscript={(transcript) => onChange(transcript)}
-        />
-      </div>
+      <VoiceInput
+        numeric={type === "number"}
+        onResult={(spoken) => onChange(spoken)}
+      />
     </div>
   );
 }
@@ -1175,7 +1131,7 @@ function focusGridCell(row: number, col: number) {
   target?.focus();
 }
 
-// INLINE EDITABLE CELL WITH VOICE AND KEYBOARD NAVIGATION
+// INLINE EDITABLE CELL WITH KEYBOARD NAVIGATION
 function InlineEditableCell({
   value,
   type = "text",
@@ -1184,7 +1140,6 @@ function InlineEditableCell({
   rowIndex,
   colIndex,
   rowCount,
-  voiceLanguage,
 }: {
   value: string | number;
   type?: "text" | "number";
@@ -1193,7 +1148,6 @@ function InlineEditableCell({
   rowIndex: number;
   colIndex: number;
   rowCount: number;
-  voiceLanguage: VoiceLanguage;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(String(value));
@@ -1203,18 +1157,13 @@ function InlineEditableCell({
   const savingRef = useRef(false);
 
   useEffect(() => {
-    if (!isEditing) {
-      setDraft(String(value));
-    }
+    if (!isEditing) setDraft(String(value));
   }, [value, isEditing]);
 
   function moveFocus(delta: number) {
     const currentIndex = rowIndex * 5 + colIndex;
     const lastIndex = rowCount * 5 - 1;
-    const nextIndex = Math.max(
-      0,
-      Math.min(lastIndex, currentIndex + delta)
-    );
+    const nextIndex = Math.max(0, Math.min(lastIndex, currentIndex + delta));
 
     const nextRow = Math.floor(nextIndex / 5);
     const nextCol = nextIndex % 5;
@@ -1239,14 +1188,12 @@ function InlineEditableCell({
       await onSave(nextValue);
       setIsEditing(false);
     } catch (error) {
-      console.error("Unable to save cell:", error);
-
+      console.error(error);
       alert(
         error instanceof Error
           ? error.message
           : "Could not save this value. Please try again."
       );
-
       setDraft(String(value));
       setIsEditing(false);
       throw error;
@@ -1266,7 +1213,7 @@ function InlineEditableCell({
 
   if (isEditing) {
     return (
-      <div className="flex min-w-0 items-start gap-1">
+      <div className="min-w-24">
         <input
           autoFocus
           type={type}
@@ -1279,15 +1226,12 @@ function InlineEditableCell({
             if (!cancelledRef.current) {
               void commit().catch(() => {});
             }
-
             cancelledRef.current = false;
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault();
-              void commit()
-                .then(() => moveFocus(1))
-                .catch(() => {});
+              void commit().then(() => moveFocus(1)).catch(() => {});
             }
 
             if (event.key === "Tab") {
@@ -1302,65 +1246,67 @@ function InlineEditableCell({
               cancel();
             }
           }}
-          className="w-full min-w-20 rounded border border-amber-500 bg-amber-50 px-2 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-amber-200"
+          className="w-full rounded border border-amber-500 bg-amber-50 px-2 py-2 text-sm outline-none"
         />
 
-        <VoiceButton
-          language={voiceLanguage}
-          onTranscript={(transcript) => setDraft(transcript)}
+        <VoiceInput
+          numeric={type === "number"}
+          onResult={(spoken) => setDraft(spoken)}
         />
       </div>
     );
   }
 
   return (
-    <button
-      type="button"
-      data-grid-cell="true"
-      data-row={rowIndex}
-      data-col={colIndex}
-      onDoubleClick={() => {
-        cancelledRef.current = false;
-        setDraft(String(value));
-        setIsEditing(true);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowRight") {
-          event.preventDefault();
-          moveFocus(1);
-        }
-
-        if (event.key === "ArrowLeft") {
-          event.preventDefault();
-          moveFocus(-1);
-        }
-
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          moveFocus(5);
-        }
-
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          moveFocus(-5);
-        }
-
-        if (event.key === "Tab") {
-          event.preventDefault();
-          moveFocus(event.shiftKey ? -1 : 1);
-        }
-
-        if (event.key === "Enter" || event.key === "F2") {
-          event.preventDefault();
+    <div>
+      <button
+        type="button"
+        data-grid-cell="true"
+        data-row={rowIndex}
+        data-col={colIndex}
+        onDoubleClick={() => {
           cancelledRef.current = false;
           setDraft(String(value));
           setIsEditing(true);
-        }
-      }}
-      title="Double-click or press Enter/F2 to edit"
-      className="w-full rounded px-2 py-2 text-left hover:bg-amber-50 focus:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-400"
-    >
-      {displayValue ?? value}
-    </button>
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            moveFocus(1);
+          }
+
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            moveFocus(-1);
+          }
+
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            moveFocus(5);
+          }
+
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            moveFocus(-5);
+          }
+
+          if (event.key === "Tab") {
+            event.preventDefault();
+            moveFocus(event.shiftKey ? -1 : 1);
+          }
+
+          if (event.key === "Enter" || event.key === "F2") {
+            event.preventDefault();
+            cancelledRef.current = false;
+            setDraft(String(value));
+            setIsEditing(true);
+          }
+        }}
+        title="Double-click or press Enter/F2 to edit"
+        className="w-full rounded px-2 py-2 text-left hover:bg-amber-50 focus:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-400"
+      >
+        {displayValue ?? value}
+      </button>
+    </div>
   );
 }
