@@ -55,6 +55,110 @@ function normalizeProduct(data: any): Product {
   };
 }
 
+// CONVERT SPOKEN NUMBERS TO DIGITS
+function spokenNumber(value: string): number | null {
+  const cleaned = value.trim().toLowerCase();
+
+  if (/^\d+(\.\d+)?$/.test(cleaned)) {
+    return Number(cleaned);
+  }
+
+  const numbers: Record<string, number> = {
+    zero: 0,
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
+    eleven: 11,
+    twelve: 12,
+    thirteen: 13,
+    fourteen: 14,
+    fifteen: 15,
+    sixteen: 16,
+    seventeen: 17,
+    eighteen: 18,
+    nineteen: 19,
+    twenty: 20,
+    thirty: 30,
+    forty: 40,
+    fifty: 50,
+    sixty: 60,
+    seventy: 70,
+    eighty: 80,
+    ninety: 90,
+    hundred: 100,
+    thousand: 1000,
+
+    शून्य: 0,
+    एक: 1,
+    दो: 2,
+    तीन: 3,
+    चार: 4,
+    पांच: 5,
+    पाँच: 5,
+    छह: 6,
+    सात: 7,
+    आठ: 8,
+    नौ: 9,
+    दस: 10,
+    ग्यारह: 11,
+    बारह: 12,
+    तेरह: 13,
+    चौदह: 14,
+    पंद्रह: 15,
+    पन्द्रह: 15,
+    सोलह: 16,
+    सत्रह: 17,
+    अठारह: 18,
+    उन्नीस: 19,
+    बीस: 20,
+    तीस: 30,
+    चालीस: 40,
+    पचास: 50,
+    साठ: 60,
+    सत्तर: 70,
+    अस्सी: 80,
+    नब्बे: 90,
+    सौ: 100,
+    हजार: 1000,
+  };
+
+  if (numbers[cleaned] !== undefined) {
+    return numbers[cleaned];
+  }
+
+  const parts = cleaned.split(/\s+/);
+  let total = 0;
+  let current = 0;
+
+  for (const part of parts) {
+    if (part === "and" || part === "और") continue;
+
+    if (numbers[part] === undefined) return null;
+
+    const number = numbers[part];
+
+    if (number === 100 || number === 1000) {
+      if (number === 100) {
+        current = Math.max(1, current) * 100;
+      } else {
+        total += Math.max(1, current) * 1000;
+        current = 0;
+      }
+    } else {
+      current += number;
+    }
+  }
+
+  return total + current;
+}
+
 export default function Home() {
   const router = useRouter();
 
@@ -574,7 +678,7 @@ export default function Home() {
           <div className="mb-8 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-xl font-bold">Add New Product</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Enter product details or use the microphone.
+              Har field ko manually bharo ya uske separate microphone se bolo.
             </p>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -958,7 +1062,7 @@ function StatCard({
   );
 }
 
-// VOICE INPUT COMPONENT
+// INDIVIDUAL FIELD VOICE INPUT - HINDI / HINGLISH
 function VoiceInput({
   onResult,
   numeric = false,
@@ -967,7 +1071,6 @@ function VoiceInput({
   numeric?: boolean;
 }) {
   const [listening, setListening] = useState(false);
-  const [language, setLanguage] = useState("hi-IN");
   const recognitionRef = useRef<any>(null);
 
   function startListening() {
@@ -981,52 +1084,46 @@ function VoiceInput({
     }
 
     const recognition = new SpeechRecognition();
-    recognition.lang = language;
+
+    recognition.lang = "hi-IN";
     recognition.continuous = false;
     recognition.interimResults = false;
 
     recognition.onstart = () => setListening(true);
+
     recognition.onend = () => setListening(false);
 
     recognition.onerror = (event: any) => {
       setListening(false);
       console.error("Voice recognition error:", event.error);
+
+      if (event.error === "no-speech") {
+        alert("Koi awaaz detect nahi hui. Dobara try karo.");
+      }
     };
 
     recognition.onresult = (event: any) => {
       let transcript = event.results[0][0].transcript.trim();
 
       if (numeric) {
-        // Convert common spoken English number words into digits.
-        const words: Record<string, string> = {
-          zero: "0",
-          one: "1",
-          two: "2",
-          three: "3",
-          four: "4",
-          five: "5",
-          six: "6",
-          seven: "7",
-          eight: "8",
-          nine: "9",
-          ten: "10",
-          twenty: "20",
-          thirty: "30",
-          forty: "40",
-          fifty: "50",
-          hundred: "100",
-          thousand: "1000",
-        };
+        const converted = spokenNumber(transcript);
 
-        const lower = transcript.toLowerCase();
-        if (words[lower]) transcript = words[lower];
+        if (converted !== null) {
+          transcript = String(converted);
+        }
       }
 
       onResult(transcript);
     };
 
     recognitionRef.current = recognition;
-    recognition.start();
+
+    try {
+      recognition.start();
+    } catch (error) {
+      console.error(error);
+      setListening(false);
+    }
   }
 
   function stopListening() {
@@ -1047,15 +1144,6 @@ function VoiceInput({
       >
         {listening ? "■ Stop Listening" : "🎙 Speak"}
       </button>
-
-      <select
-        value={language}
-        onChange={(event) => setLanguage(event.target.value)}
-        className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs"
-      >
-        <option value="hi-IN">Hindi</option>
-        <option value="en-IN">English</option>
-      </select>
 
       {listening && (
         <span className="text-xs text-red-600">Listening...</span>
