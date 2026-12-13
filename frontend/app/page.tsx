@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
@@ -19,9 +19,9 @@ interface Product {
 interface ProductForm {
   name: string;
   category: string;
-  stock: number;
-  purchase_price: number;
-  selling_price: number;
+  stock: string | number;
+  purchase_price: string | number;
+  selling_price: string | number;
 }
 
 type ProductField =
@@ -35,10 +35,10 @@ type SortField = ProductField | "id";
 
 const emptyForm: ProductForm = {
   name: "",
-  category: "General",
-  stock: 0,
-  purchase_price: 0,
-  selling_price: 0,
+  category: "",
+  stock: "",
+  purchase_price: "",
+  selling_price: "",
 };
 
 const currency = (amount: number) =>
@@ -55,9 +55,13 @@ function normalizeProduct(data: any): Product {
   };
 }
 
-// CONVERT SPOKEN NUMBERS TO DIGITS
+// CONVERT COMMON SPOKEN NUMBERS
 function spokenNumber(value: string): number | null {
-  const cleaned = value.trim().toLowerCase();
+  const cleaned = value
+    .trim()
+    .toLowerCase()
+    .replace(/[₹,]/g, "")
+    .replace(/\s+/g, " ");
 
   if (/^\d+(\.\d+)?$/.test(cleaned)) {
     return Number(cleaned);
@@ -94,6 +98,39 @@ function spokenNumber(value: string): number | null {
     ninety: 90,
     hundred: 100,
     thousand: 1000,
+
+    shunya: 0,
+    ek: 1,
+    do: 2,
+    teen: 3,
+    char: 4,
+    paanch: 5,
+    panch: 5,
+    chhe: 6,
+    saat: 7,
+    aath: 8,
+    nau: 9,
+    das: 10,
+    gyarah: 11,
+    barah: 12,
+    terah: 13,
+    chaudah: 14,
+    pandrah: 15,
+    solah: 16,
+    satrah: 17,
+    atharah: 18,
+    unnis: 19,
+    bees: 20,
+    tees: 30,
+    chalis: 40,
+    pachaas: 50,
+    pachhas: 50,
+    saath: 60,
+    sattar: 70,
+    assi: 80,
+    nabbe: 90,
+    sau: 100,
+    hazaar: 1000,
 
     शून्य: 0,
     एक: 1,
@@ -133,24 +170,22 @@ function spokenNumber(value: string): number | null {
     return numbers[cleaned];
   }
 
-  const parts = cleaned.split(/\s+/);
+  const parts = cleaned.split(" ");
   let total = 0;
   let current = 0;
 
   for (const part of parts) {
-    if (part === "and" || part === "और") continue;
-
-    if (numbers[part] === undefined) return null;
+    if (part === "and" || part === "aur" || part === "और") continue;
 
     const number = numbers[part];
 
-    if (number === 100 || number === 1000) {
-      if (number === 100) {
-        current = Math.max(1, current) * 100;
-      } else {
-        total += Math.max(1, current) * 1000;
-        current = 0;
-      }
+    if (number === undefined) return null;
+
+    if (number === 100) {
+      current = Math.max(1, current) * 100;
+    } else if (number === 1000) {
+      total += Math.max(1, current) * 1000;
+      current = 0;
     } else {
       current += number;
     }
@@ -164,6 +199,7 @@ export default function Home() {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [newProduct, setNewProduct] = useState<ProductForm>({ ...emptyForm });
+
   const [editForm, setEditForm] = useState<ProductForm>({ ...emptyForm });
 
   const [search, setSearch] = useState("");
@@ -176,12 +212,14 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
+
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
   const [editingId, setEditingId] = useState<number | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
 
-  // AUTHENTICATION CHECK
+  // AUTHENTICATION
   useEffect(() => {
     let mounted = true;
 
@@ -211,7 +249,7 @@ export default function Home() {
     };
   }, [router]);
 
-  // LOAD PRODUCTS FROM SUPABASE
+  // LOAD PRODUCTS
   const loadProducts = useCallback(async () => {
     setFetching(true);
     setError("");
@@ -257,26 +295,41 @@ export default function Home() {
     }
 
     if (
-      !Number.isFinite(newProduct.stock) ||
-      !Number.isFinite(newProduct.purchase_price) ||
-      !Number.isFinite(newProduct.selling_price) ||
-      newProduct.stock < 0 ||
-      newProduct.purchase_price < 0 ||
-      newProduct.selling_price < 0
+      newProduct.stock === "" ||
+      newProduct.purchase_price === "" ||
+      newProduct.selling_price === ""
+    ) {
+      alert("Please enter stock, purchase price and selling price.");
+      return;
+    }
+
+    const stock = Number(newProduct.stock);
+    const purchasePrice = Number(newProduct.purchase_price);
+    const sellingPrice = Number(newProduct.selling_price);
+
+    if (
+      !Number.isFinite(stock) ||
+      !Number.isFinite(purchasePrice) ||
+      !Number.isFinite(sellingPrice) ||
+      stock < 0 ||
+      purchasePrice < 0 ||
+      sellingPrice < 0
     ) {
       alert("Please enter valid non-negative numbers.");
       return;
     }
 
     setLoading(true);
-    setNotice("");
     setError("");
+    setNotice("");
 
     try {
       const payload = {
-        ...newProduct,
         name: newProduct.name.trim(),
         category: newProduct.category.trim() || "General",
+        stock,
+        purchase_price: purchasePrice,
+        selling_price: sellingPrice,
       };
 
       const { data, error } = await supabase
@@ -298,19 +351,19 @@ export default function Home() {
     }
   }
 
-  // START FULL EDIT
+  // EDIT PRODUCT
   function startEditing(product: Product) {
     setEditingId(product.id);
+
     setEditForm({
       name: product.name,
-      category: product.category || "General",
+      category: product.category,
       stock: product.stock,
       purchase_price: product.purchase_price,
       selling_price: product.selling_price,
     });
   }
 
-  // SAVE FULL EDIT
   async function saveEdit() {
     if (!editForm.name.trim()) {
       alert("Product name cannot be empty.");
@@ -318,12 +371,25 @@ export default function Home() {
     }
 
     if (
-      !Number.isFinite(editForm.stock) ||
-      !Number.isFinite(editForm.purchase_price) ||
-      !Number.isFinite(editForm.selling_price) ||
-      editForm.stock < 0 ||
-      editForm.purchase_price < 0 ||
-      editForm.selling_price < 0
+      editForm.stock === "" ||
+      editForm.purchase_price === "" ||
+      editForm.selling_price === ""
+    ) {
+      alert("Please fill all numeric fields.");
+      return;
+    }
+
+    const stock = Number(editForm.stock);
+    const purchasePrice = Number(editForm.purchase_price);
+    const sellingPrice = Number(editForm.selling_price);
+
+    if (
+      !Number.isFinite(stock) ||
+      !Number.isFinite(purchasePrice) ||
+      !Number.isFinite(sellingPrice) ||
+      stock < 0 ||
+      purchasePrice < 0 ||
+      sellingPrice < 0
     ) {
       alert("Please enter valid non-negative numbers.");
       return;
@@ -335,9 +401,11 @@ export default function Home() {
 
     try {
       const payload = {
-        ...editForm,
         name: editForm.name.trim(),
         category: editForm.category.trim() || "General",
+        stock,
+        purchase_price: purchasePrice,
+        selling_price: sellingPrice,
       };
 
       const { data, error } = await supabase
@@ -375,11 +443,9 @@ export default function Home() {
 
   // DELETE PRODUCT
   async function deleteProduct(productId: number) {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this product?"
-    );
-
-    if (!confirmed) return;
+    if (!window.confirm("Are you sure you want to delete this product?")) {
+      return;
+    }
 
     try {
       const { error } = await supabase
@@ -402,7 +468,7 @@ export default function Home() {
     }
   }
 
-  // INLINE CELL UPDATE
+  // INLINE UPDATE
   async function updateProductField(
     product: Product,
     field: ProductField,
@@ -446,7 +512,7 @@ export default function Home() {
     setNotice("Cell saved successfully.");
   }
 
-  // FILTER AND SORT
+  // FILTERS
   const categories = useMemo(
     () =>
       Array.from(
@@ -509,7 +575,7 @@ export default function Home() {
     }
   }
 
-  // DASHBOARD CALCULATIONS
+  // DASHBOARD
   const totalStock = products.reduce(
     (total, product) => total + product.stock,
     0
@@ -647,7 +713,6 @@ export default function Home() {
             </div>
           </header>
 
-          {/* ERROR */}
           {error && (
             <div className="mb-5 rounded-lg bg-red-100 p-4 text-sm text-red-700">
               {error}
@@ -660,7 +725,6 @@ export default function Home() {
             </div>
           )}
 
-          {/* NOTICE */}
           {notice && (
             <div className="mb-5 flex items-center justify-between rounded-lg bg-green-100 px-4 py-3 text-sm text-green-800">
               {notice}
@@ -678,7 +742,7 @@ export default function Home() {
           <div className="mb-8 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-xl font-bold">Add New Product</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Har field ko manually bharo ya uske separate microphone se bolo.
+              Fill each field manually or use its individual microphone.
             </p>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -686,7 +750,7 @@ export default function Home() {
                 label="Product Name"
                 value={newProduct.name}
                 onChange={(value) =>
-                  setNewProduct({ ...newProduct, name: value })
+                  setNewProduct((previous) => ({ ...previous, name: value }))
                 }
               />
 
@@ -694,7 +758,7 @@ export default function Home() {
                 label="Category"
                 value={newProduct.category}
                 onChange={(value) =>
-                  setNewProduct({ ...newProduct, category: value })
+                  setNewProduct((previous) => ({ ...previous, category: value }))
                 }
               />
 
@@ -703,7 +767,7 @@ export default function Home() {
                 type="number"
                 value={newProduct.stock}
                 onChange={(value) =>
-                  setNewProduct({ ...newProduct, stock: Number(value) })
+                  setNewProduct((previous) => ({ ...previous, stock: value }))
                 }
               />
 
@@ -712,10 +776,10 @@ export default function Home() {
                 type="number"
                 value={newProduct.purchase_price}
                 onChange={(value) =>
-                  setNewProduct({
-                    ...newProduct,
-                    purchase_price: Number(value),
-                  })
+                  setNewProduct((previous) => ({
+                    ...previous,
+                    purchase_price: value,
+                  }))
                 }
               />
 
@@ -724,10 +788,10 @@ export default function Home() {
                 type="number"
                 value={newProduct.selling_price}
                 onChange={(value) =>
-                  setNewProduct({
-                    ...newProduct,
-                    selling_price: Number(value),
-                  })
+                  setNewProduct((previous) => ({
+                    ...previous,
+                    selling_price: value,
+                  }))
                 }
               />
             </div>
@@ -795,7 +859,6 @@ export default function Home() {
               </button>
             </div>
 
-            {/* SEARCH AND FILTERS */}
             <div className="mb-5 grid gap-3 md:grid-cols-3">
               <input
                 value={search}
@@ -832,10 +895,9 @@ export default function Home() {
               <p>
                 Showing {filteredProducts.length} of {products.length} products
               </p>
-              <p>Tip: Use Arrow keys and Tab to move between cells.</p>
+              <p>Use arrow keys and Tab to move between cells.</p>
             </div>
 
-            {/* TABLE */}
             <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="w-full min-w-[1150px] border-collapse text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600">
@@ -887,7 +949,7 @@ export default function Home() {
 
                         <td className="p-1">
                           <InlineEditableCell
-                            value={product.category || "General"}
+                            value={product.category}
                             rowIndex={rowIndex}
                             colIndex={1}
                             rowCount={filteredProducts.length}
@@ -976,41 +1038,41 @@ export default function Home() {
             <div className="mt-8 rounded-xl border border-blue-200 bg-white p-6 shadow-sm">
               <h3 className="text-xl font-bold">Edit Product</h3>
               <p className="mt-1 text-sm text-slate-500">
-                Update product details. You can also use voice input.
+                Update product details using keyboard or voice.
               </p>
 
               <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormInput
                   label="Product Name"
                   value={editForm.name}
-                  onChange={(value) => setEditForm({ ...editForm, name: value })}
+                  onChange={(value) => setEditForm((previous) => ({ ...previous, name: value }))}
                 />
 
                 <FormInput
                   label="Category"
                   value={editForm.category}
-                  onChange={(value) => setEditForm({ ...editForm, category: value })}
+                  onChange={(value) => setEditForm((previous) => ({ ...previous, category: value }))}
                 />
 
                 <FormInput
                   label="Stock Quantity"
                   type="number"
                   value={editForm.stock}
-                  onChange={(value) => setEditForm({ ...editForm, stock: Number(value) })}
+                  onChange={(value) => setEditForm((previous) => ({ ...previous, stock: value }))}
                 />
 
                 <FormInput
                   label="Purchase Price (₹)"
                   type="number"
                   value={editForm.purchase_price}
-                  onChange={(value) => setEditForm({ ...editForm, purchase_price: Number(value) })}
+                  onChange={(value) => setEditForm((previous) => ({ ...previous, purchase_price: value }))}
                 />
 
                 <FormInput
                   label="Selling Price (₹)"
                   type="number"
                   value={editForm.selling_price}
-                  onChange={(value) => setEditForm({ ...editForm, selling_price: Number(value) })}
+                  onChange={(value) => setEditForm((previous) => ({ ...previous, selling_price: value }))}
                 />
               </div>
 
@@ -1043,7 +1105,7 @@ export default function Home() {
   );
 }
 
-// REUSABLE DASHBOARD CARD
+// DASHBOARD CARD
 function StatCard({
   title,
   value,
@@ -1062,7 +1124,7 @@ function StatCard({
   );
 }
 
-// INDIVIDUAL FIELD VOICE INPUT - HINDI / HINGLISH
+// VOICE INPUT - INDIVIDUAL FIELD
 function VoiceInput({
   onResult,
   numeric = false,
@@ -1071,6 +1133,7 @@ function VoiceInput({
   numeric?: boolean;
 }) {
   const [listening, setListening] = useState(false);
+  const [message, setMessage] = useState("");
   const recognitionRef = useRef<any>(null);
 
   function startListening() {
@@ -1079,7 +1142,12 @@ function VoiceInput({
       (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      alert("Voice input is not supported. Please use Google Chrome or Microsoft Edge.");
+      setMessage("Chrome voice recognition supported nahi hai.");
+      return;
+    }
+
+    if (!window.isSecureContext) {
+      setMessage("Microphone ke liye HTTPS connection zaroori hai.");
       return;
     }
 
@@ -1088,32 +1156,56 @@ function VoiceInput({
     recognition.lang = "hi-IN";
     recognition.continuous = false;
     recognition.interimResults = false;
+    recognition.maxAlternatives = 3;
 
-    recognition.onstart = () => setListening(true);
-
-    recognition.onend = () => setListening(false);
-
-    recognition.onerror = (event: any) => {
-      setListening(false);
-      console.error("Voice recognition error:", event.error);
-
-      if (event.error === "no-speech") {
-        alert("Koi awaaz detect nahi hui. Dobara try karo.");
-      }
+    recognition.onstart = () => {
+      setListening(true);
+      setMessage("Listening...");
     };
 
     recognition.onresult = (event: any) => {
-      let transcript = event.results[0][0].transcript.trim();
+      const result = event.results[event.results.length - 1];
+
+      let transcript = result[0].transcript.trim();
+
+      if (!transcript) {
+        setMessage("Kuch sunai nahi diya. Retry karein.");
+        return;
+      }
 
       if (numeric) {
         const converted = spokenNumber(transcript);
 
-        if (converted !== null) {
-          transcript = String(converted);
+        if (converted === null) {
+          setMessage(`Number samajh nahi aaya: ${transcript}`);
+          return;
         }
+
+        transcript = String(converted);
       }
 
       onResult(transcript);
+      setMessage(`Received: ${transcript}`);
+    };
+
+    recognition.onerror = (event: any) => {
+      console.error("Voice recognition error:", event.error);
+
+      const messages: Record<string, string> = {
+        "not-allowed": "Microphone permission allow karein.",
+        "service-not-allowed": "Browser voice service unavailable hai.",
+        network: "Internet connection check karein.",
+        "no-speech": "Awaaz detect nahi hui. Dobara try karein.",
+        "audio-capture": "Microphone detect nahi ho raha.",
+      };
+
+      setMessage(messages[event.error] || "Voice recognition failed.");
+      setListening(false);
+    };
+
+    recognition.onend = () => {
+      setListening(false);
+      recognitionRef.current = null;
     };
 
     recognitionRef.current = recognition;
@@ -1123,6 +1215,8 @@ function VoiceInput({
     } catch (error) {
       console.error(error);
       setListening(false);
+      setMessage("Please try again.");
+      recognitionRef.current = null;
     }
   }
 
@@ -1136,23 +1230,31 @@ function VoiceInput({
       <button
         type="button"
         onClick={listening ? stopListening : startListening}
-        className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+        className={`min-h-10 rounded-lg px-4 py-2 text-xs font-semibold transition ${
           listening
             ? "bg-red-100 text-red-700"
-            : "bg-slate-100 text-slate-700 hover:bg-amber-100"
+            : "bg-blue-50 text-blue-700 hover:bg-blue-100"
         }`}
       >
         {listening ? "■ Stop Listening" : "🎙 Speak"}
       </button>
 
       {listening && (
-        <span className="text-xs text-red-600">Listening...</span>
+        <span className="text-xs font-medium text-red-600">
+          Listening...
+        </span>
+      )}
+
+      {!listening && message && (
+        <span className="max-w-full text-xs text-slate-500">
+          {message}
+        </span>
       )}
     </div>
   );
 }
 
-// REUSABLE FORM INPUT WITH VOICE
+// FORM INPUT WITH SEPARATE MICROPHONE
 function FormInput({
   label,
   value,
@@ -1176,18 +1278,21 @@ function FormInput({
         step={type === "number" ? "any" : undefined}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+        placeholder={
+          type === "number" ? "Enter value" : `Enter ${label.toLowerCase()}`
+        }
+        className="w-full rounded-lg border border-slate-300 px-3 py-3 text-base outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
       />
 
       <VoiceInput
         numeric={type === "number"}
-        onResult={(spoken) => onChange(spoken)}
+        onResult={onChange}
       />
     </div>
   );
 }
 
-// SORTABLE TABLE HEADER
+// SORTABLE HEADER
 function SortHeader({
   label,
   field,
@@ -1210,7 +1315,7 @@ function SortHeader({
   );
 }
 
-// MOVE FOCUS TO ANOTHER GRID CELL
+// GRID NAVIGATION
 function focusGridCell(row: number, col: number) {
   const target = document.querySelector<HTMLButtonElement>(
     `button[data-grid-cell="true"][data-row="${row}"][data-col="${col}"]`
@@ -1219,7 +1324,7 @@ function focusGridCell(row: number, col: number) {
   target?.focus();
 }
 
-// INLINE EDITABLE CELL WITH KEYBOARD NAVIGATION
+// INLINE EDITABLE CELL
 function InlineEditableCell({
   value,
   type = "text",
@@ -1240,9 +1345,7 @@ function InlineEditableCell({
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(String(value));
   const [saving, setSaving] = useState(false);
-
   const cancelledRef = useRef(false);
-  const savingRef = useRef(false);
 
   useEffect(() => {
     if (!isEditing) setDraft(String(value));
@@ -1260,7 +1363,7 @@ function InlineEditableCell({
   }
 
   async function commit() {
-    if (cancelledRef.current || savingRef.current) return;
+    if (cancelledRef.current || saving) return;
 
     const nextValue = draft.trim();
 
@@ -1269,7 +1372,6 @@ function InlineEditableCell({
       return;
     }
 
-    savingRef.current = true;
     setSaving(true);
 
     try {
@@ -1280,13 +1382,12 @@ function InlineEditableCell({
       alert(
         error instanceof Error
           ? error.message
-          : "Could not save this value. Please try again."
+          : "Could not save this value."
       );
       setDraft(String(value));
       setIsEditing(false);
       throw error;
     } finally {
-      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -1339,62 +1440,60 @@ function InlineEditableCell({
 
         <VoiceInput
           numeric={type === "number"}
-          onResult={(spoken) => setDraft(spoken)}
+          onResult={setDraft}
         />
       </div>
     );
   }
 
   return (
-    <div>
-      <button
-        type="button"
-        data-grid-cell="true"
-        data-row={rowIndex}
-        data-col={colIndex}
-        onDoubleClick={() => {
+    <button
+      type="button"
+      data-grid-cell="true"
+      data-row={rowIndex}
+      data-col={colIndex}
+      onDoubleClick={() => {
+        cancelledRef.current = false;
+        setDraft(String(value));
+        setIsEditing(true);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          moveFocus(1);
+        }
+
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          moveFocus(-1);
+        }
+
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          moveFocus(5);
+        }
+
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          moveFocus(-5);
+        }
+
+        if (event.key === "Tab") {
+          event.preventDefault();
+          moveFocus(event.shiftKey ? -1 : 1);
+        }
+
+        if (event.key === "Enter" || event.key === "F2") {
+          event.preventDefault();
           cancelledRef.current = false;
           setDraft(String(value));
           setIsEditing(true);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowRight") {
-            event.preventDefault();
-            moveFocus(1);
-          }
-
-          if (event.key === "ArrowLeft") {
-            event.preventDefault();
-            moveFocus(-1);
-          }
-
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            moveFocus(5);
-          }
-
-          if (event.key === "ArrowUp") {
-            event.preventDefault();
-            moveFocus(-5);
-          }
-
-          if (event.key === "Tab") {
-            event.preventDefault();
-            moveFocus(event.shiftKey ? -1 : 1);
-          }
-
-          if (event.key === "Enter" || event.key === "F2") {
-            event.preventDefault();
-            cancelledRef.current = false;
-            setDraft(String(value));
-            setIsEditing(true);
-          }
-        }}
-        title="Double-click or press Enter/F2 to edit"
-        className="w-full rounded px-2 py-2 text-left hover:bg-amber-50 focus:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-400"
-      >
-        {displayValue ?? value}
-      </button>
-    </div>
+        }
+      }}
+      title="Double-click or press Enter/F2 to edit"
+      className="w-full rounded px-2 py-2 text-left hover:bg-amber-50 focus:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-400"
+    >
+      {displayValue ?? value}
+    </button>
   );
 }
